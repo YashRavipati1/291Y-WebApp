@@ -1,6 +1,6 @@
 import {NextRequest, NextResponse} from 'next/server';
 import {createServiceClient} from '@/lib/supabase/server';
-import {Database} from '@/types/database';
+import {Database} from '@/lib/supabase/types';
 import {z} from 'zod';
 
 export const dynamic = 'force-dynamic';

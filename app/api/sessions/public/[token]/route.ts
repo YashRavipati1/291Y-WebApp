@@ -45,28 +45,7 @@ export async function GET(
 
     const session = sessionData as any
 
-    // Get client IP for monitoring
-    const ipAddress =
-      request.headers.get('x-forwarded-for')?.split(',')[0] ||
-      request.headers.get('x-real-ip') ||
-      'unknown'
-
-    // Log IP access for this session (for monitoring)
-    try {
-      // TypeScript inference issue with Supabase insert - using type assertion as workaround
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      await (serviceClient.from('user_ips') as any).insert([
-        {
-          user_id: session.user_id,
-          ip_address: ipAddress,
-          session_id: session.id,
-          detected_at: new Date().toISOString(),
-        },
-      ])
-    } catch (err: any) {
-      // Ignore duplicate errors
-      console.error('Error logging IP for public session:', err)
-    }
+    // Note: IP tracking removed - token-based honeypot system is now used
 
     return NextResponse.json({ session })
   } catch (error: any) {

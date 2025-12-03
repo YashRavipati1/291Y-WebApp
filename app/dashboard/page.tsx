@@ -13,34 +13,47 @@ import {
   TableHead,
   TableRow,
   Chip,
-  Tabs,
-  Tab,
   Alert,
   CircularProgress,
   Snackbar,
+  Collapse,
+  IconButton,
 } from '@mui/material'
-import { Warning, Security, Assessment, Psychology } from '@mui/icons-material'
+import { KeyboardArrowDown, KeyboardArrowUp } from '@mui/icons-material'
+import React from 'react'
 import { createClient } from '@/lib/supabase/client'
+import { RealtimePostgresChangesPayload } from '@supabase/supabase-js'
+import { Database } from '@/lib/supabase/types'
 
 export default function DashboardPage() {
-  const [activeTab, setActiveTab] = useState(0)
-  const [sessions, setSessions] = useState<any[]>([])
-  const [cheatingAttempts, setCheatingAttempts] = useState<any[]>([])
-  const [scraperLogs, setScraperLogs] = useState<any[]>([])
-  const [aiAnalytics, setAiAnalytics] = useState<any[]>([])
-  const [aiStats, setAiStats] = useState<any>(null)
+  // Flat list of interviews with their cheating attempts
+  const [interviews, setInterviews] = useState<Array<{
+    session: any
+    attempts: any[]
+  }>>([])
+  const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set())
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [notification, setNotification] = useState<{ message: string; severity: 'error' | 'warning' | 'info' | 'success' } | null>(null)
+  
+  const toggleRow = (sessionId: string) => {
+    const newExpanded = new Set(expandedRows)
+    if (newExpanded.has(sessionId)) {
+      newExpanded.delete(sessionId)
+    } else {
+      newExpanded.add(sessionId)
+    }
+    setExpandedRows(newExpanded)
+  }
 
   useEffect(() => {
     fetchData()
-  }, [activeTab])
+  }, [])
 
   useEffect(() => {
     const supabase = createClient()
 
-    // Subscribe to cheating attempts (only when on cheating tab)
+    // Subscribe to cheating attempts
     const cheatingChannel = supabase
       .channel('cheating-attempts')
       .on(
@@ -50,20 +63,19 @@ export default function DashboardPage() {
           schema: 'public',
           table: 'cheating_attempts',
         },
-        (payload) => {
-          setNotification({
-            message: `New cheating attempt detected: ${payload.new.attempt_type}`,
-            severity: 'warning',
-          })
-          // Only refresh if on cheating tab
-          if (activeTab === 1) {
-            fetchCheatingAttempts()
+        (payload: RealtimePostgresChangesPayload<Database['public']['Tables']['cheating_attempts']['Row']>) => {
+          if (payload.new && 'attempt_type' in payload.new) {
+            setNotification({
+              message: `New cheating attempt detected: ${payload.new.attempt_type}`,
+              severity: 'warning',
+            })
           }
+          fetchData() // Refresh all data
         }
       )
       .subscribe()
 
-    // Subscribe to sessions (only when on sessions tab)
+    // Subscribe to sessions
     const sessionsChannel = supabase
       .channel('sessions')
       .on(
@@ -74,34 +86,7 @@ export default function DashboardPage() {
           table: 'sessions',
         },
         () => {
-          // Only refresh if on sessions tab
-          if (activeTab === 0) {
-            fetchSessions()
-          }
-        }
-      )
-      .subscribe()
-
-    // Subscribe to cheating attempts for AI analytics (only when on AI analytics tab)
-    const aiAnalyticsChannel = supabase
-      .channel('ai-analytics')
-      .on(
-        'postgres_changes',
-        {
-          event: 'INSERT',
-          schema: 'public',
-          table: 'cheating_attempts',
-          filter: 'attempt_type=eq.llm-api-request',
-        },
-        (payload) => {
-          setNotification({
-            message: `New AI request detected from IP: ${payload.new.client_ip || 'Unknown'}`,
-            severity: 'warning',
-          })
-          // Only refresh if on AI analytics tab
-          if (activeTab === 3) {
-            fetchAiAnalytics()
-          }
+          fetchData() // Refresh all data
         }
       )
       .subscribe()
@@ -109,108 +94,64 @@ export default function DashboardPage() {
     return () => {
       supabase.removeChannel(cheatingChannel)
       supabase.removeChannel(sessionsChannel)
-      supabase.removeChannel(aiAnalyticsChannel)
     }
-  }, [activeTab])
-
-  const fetchSessions = async () => {
-    try {
-      const res = await fetch('/api/dashboard/sessions')
-      const data = await res.json()
-      if (!res.ok) {
-        if (res.status === 403) {
-          setError('You do not have permission to access this dashboard. Interviewer access required.')
-          return
-        }
-        throw new Error(data.error || 'Failed to fetch sessions')
-      }
-      setSessions(data.sessions || [])
-      setError(null)
-    } catch (error) {
-      console.error('Error fetching sessions:', error)
-      if (error instanceof Error) {
-        setError(error.message)
-      }
-    }
-  }
-
-  const fetchCheatingAttempts = async () => {
-    try {
-      const res = await fetch('/api/dashboard/cheating')
-      const data = await res.json()
-      if (!res.ok) {
-        if (res.status === 403) {
-          setError('You do not have permission to access this dashboard. Interviewer access required.')
-          return
-        }
-        throw new Error(data.error || 'Failed to fetch cheating attempts')
-      }
-      setCheatingAttempts(data.attempts || [])
-      setError(null)
-    } catch (error) {
-      console.error('Error fetching cheating attempts:', error)
-      if (error instanceof Error) {
-        setError(error.message)
-      }
-    }
-  }
-
-  const fetchScraperLogs = async () => {
-    try {
-      const res = await fetch('/api/dashboard/scrapers')
-      const data = await res.json()
-      if (!res.ok) {
-        if (res.status === 403) {
-          setError('You do not have permission to access this dashboard. Interviewer access required.')
-          return
-        }
-        throw new Error(data.error || 'Failed to fetch scraper logs')
-      }
-      setScraperLogs(data.logs || [])
-      setError(null)
-    } catch (error) {
-      console.error('Error fetching scraper logs:', error)
-      if (error instanceof Error) {
-        setError(error.message)
-      }
-    }
-  }
-
-  const fetchAiAnalytics = async () => {
-    try {
-      const res = await fetch('/api/dashboard/ai-analytics')
-      const data = await res.json()
-      if (!res.ok) {
-        if (res.status === 403) {
-          setError('You do not have permission to access this dashboard. Interviewer access required.')
-          return
-        }
-        throw new Error(data.error || 'Failed to fetch AI analytics')
-      }
-      setAiAnalytics(data.aiRequests || [])
-      setAiStats(data.stats || null)
-      setError(null)
-    } catch (error) {
-      console.error('Error fetching AI analytics:', error)
-      if (error instanceof Error) {
-        setError(error.message)
-      }
-    }
-  }
+  }, [])
 
   const fetchData = async () => {
     try {
       setLoading(true)
       setError(null)
-      if (activeTab === 0) {
-        await fetchSessions()
-      } else if (activeTab === 1) {
-        await fetchCheatingAttempts()
-      } else if (activeTab === 2) {
-        await fetchScraperLogs()
-      } else if (activeTab === 3) {
-        await fetchAiAnalytics()
+
+      // Fetch sessions and cheating attempts in parallel
+      const [sessionsRes, attemptsRes] = await Promise.all([
+        fetch('/api/dashboard/sessions'),
+        fetch('/api/dashboard/cheating')
+      ])
+
+      if (!sessionsRes.ok) {
+        if (sessionsRes.status === 403) {
+          setError('You do not have permission to access this dashboard. Interviewer access required.')
+          return
+        }
+        throw new Error('Failed to fetch sessions')
       }
+
+      if (!attemptsRes.ok) {
+         // Silently ignore if attempts fail, just show sessions
+         console.warn('Failed to fetch cheating attempts')
+      }
+
+      const sessionsData = await sessionsRes.json()
+      const attemptsData = await attemptsRes.json()
+
+      const sessions = sessionsData.sessions || []
+      const attempts = attemptsData.attempts || []
+
+      // Filter out tab-switch events from attempts
+      const filteredAttempts = attempts.filter((attempt: any) => 
+        attempt.attempt_type !== 'tab-switch'
+      )
+
+      // Sort sessions by created_at (temporal order, most recent first)
+      const sortedSessions = [...sessions].sort((a: any, b: any) => {
+        const dateA = new Date(a.created_at || a.start_time || 0).getTime()
+        const dateB = new Date(b.created_at || b.start_time || 0).getTime()
+        return dateB - dateA // Descending order
+      })
+
+      // Create flat list: each session with its associated attempts
+      const interviewsList = sortedSessions.map((session: any) => {
+        const sessionAttempts = filteredAttempts.filter((attempt: any) => 
+          attempt.session_id === session.id
+        )
+        return {
+          session,
+          attempts: sessionAttempts
+        }
+      })
+
+      setInterviews(interviewsList)
+      setError(null)
     } catch (error) {
       console.error('Error fetching data:', error)
       if (error instanceof Error) {
@@ -222,283 +163,225 @@ export default function DashboardPage() {
   }
 
   return (
-    <Container maxWidth="xl" className="py-8">
+    <Container maxWidth="xl" sx={{ py: { xs: 4, sm: 6, md: 8 } }}>
       <Typography variant="h4" component="h1" gutterBottom>
         Interviewer Dashboard
       </Typography>
 
       {error && (
-        <Alert severity="error" className="mb-6" onClose={() => setError(null)}>
+        <Alert severity="error" sx={{ mb: 4 }} onClose={() => setError(null)}>
           {error}
         </Alert>
       )}
 
-      <Tabs value={activeTab} onChange={(_: any, newValue: number) => setActiveTab(newValue)} className="mb-6">
-        <Tab icon={<Assessment />} label="Sessions" />
-        <Tab icon={<Warning />} label="Cheating Attempts" />
-        <Tab icon={<Security />} label="Scraper Logs" />
-        <Tab icon={<Psychology />} label="AI Analytics" />
-      </Tabs>
-
       {loading ? (
-        <Box className="text-center py-8">
+        <Box sx={{ textAlign: 'center', py: 8 }}>
           <CircularProgress />
         </Box>
       ) : (
-        <>
-          {activeTab === 0 && (
-            <TableContainer component={Paper}>
+        <Box sx={{ mt: 4 }}>
+          {interviews.length === 0 ? (
+            <Paper sx={{ p: 4, textAlign: 'center' }}>
+              <Typography color="text.secondary">No interviews found.</Typography>
+            </Paper>
+          ) : (
+            <TableContainer component={Paper} variant="outlined">
               <Table>
                 <TableHead>
                   <TableRow>
-                    <TableCell>User</TableCell>
+                    <TableCell sx={{ width: 50 }}></TableCell>
                     <TableCell>Problem</TableCell>
-                    <TableCell>Status</TableCell>
                     <TableCell>Interviewer</TableCell>
-                    <TableCell>Public</TableCell>
-                    <TableCell>Start Time</TableCell>
-                    <TableCell>IP Address</TableCell>
+                    <TableCell>Status</TableCell>
+                    <TableCell>Started At</TableCell>
+                    <TableCell>Client IP</TableCell>
+                    <TableCell>Attack Modality</TableCell>
                   </TableRow>
                 </TableHead>
                 <TableBody>
-                  {sessions.length === 0 ? (
-                    <TableRow>
-                      <TableCell colSpan={7} align="center">
-                        No sessions found
-                      </TableCell>
-                    </TableRow>
-                  ) : (
-                    sessions.map((session) => (
-                      <TableRow key={session.id}>
-                        <TableCell>{session.interviewee?.email || session.user_id || 'N/A'}</TableCell>
-                        <TableCell>{session.problems?.title || 'N/A'}</TableCell>
-                        <TableCell>
-                          <Chip
-                            label={session.session_status}
-                            color={
-                              session.session_status === 'active' ? 'success' : 'default'
-                            }
-                            size="small"
-                          />
-                        </TableCell>
-                        <TableCell>
-                          {session.interviewer?.email ? (
-                            session.interviewer.email
-                          ) : session.interviewer_id ? (
-                            <Chip label="Assigned" color="info" size="small" />
-                          ) : (
-                            <Chip label="Unassigned" size="small" />
-                          )}
-                        </TableCell>
-                        <TableCell>
-                          {session.is_public ? (
-                            <Chip label="Public" color="warning" size="small" />
-                          ) : (
-                            <Chip label="Private" size="small" />
-                          )}
-                        </TableCell>
-                        <TableCell>
-                          {new Date(session.start_time).toLocaleString()}
-                        </TableCell>
-                        <TableCell>{session.client_ip || 'N/A'}</TableCell>
-                      </TableRow>
-                    ))
-                  )}
-                </TableBody>
-              </Table>
-            </TableContainer>
-          )}
-
-          {activeTab === 1 && (
-            <TableContainer component={Paper}>
-              <Table>
-                <TableHead>
-                  <TableRow>
-                    <TableCell>User</TableCell>
-                    <TableCell>Problem</TableCell>
-                    <TableCell>Type</TableCell>
-                    <TableCell>Detected At</TableCell>
-                    <TableCell>IP Address</TableCell>
-                  </TableRow>
-                </TableHead>
-                <TableBody>
-                  {cheatingAttempts.length === 0 ? (
-                    <TableRow>
-                      <TableCell colSpan={5} align="center">
-                        No cheating attempts detected
-                      </TableCell>
-                    </TableRow>
-                  ) : (
-                    cheatingAttempts.map((attempt) => (
-                      <TableRow key={attempt.id}>
-                        <TableCell>{attempt.users?.email || 'N/A'}</TableCell>
-                        <TableCell>{attempt.problems?.title || 'N/A'}</TableCell>
-                        <TableCell>
-                          <Chip label={attempt.attempt_type} color="error" size="small" />
-                        </TableCell>
-                        <TableCell>
-                          {new Date(attempt.detected_at).toLocaleString()}
-                        </TableCell>
-                        <TableCell>{attempt.client_ip || 'N/A'}</TableCell>
-                      </TableRow>
-                    ))
-                  )}
-                </TableBody>
-              </Table>
-            </TableContainer>
-          )}
-
-          {activeTab === 2 && (
-            <TableContainer component={Paper}>
-              <Table>
-                <TableHead>
-                  <TableRow>
-                    <TableCell>IP Address</TableCell>
-                    <TableCell>User Agent</TableCell>
-                    <TableCell>Pattern Type</TableCell>
-                    <TableCell>Request Path</TableCell>
-                    <TableCell>Detected At</TableCell>
-                  </TableRow>
-                </TableHead>
-                <TableBody>
-                  {scraperLogs.length === 0 ? (
-                    <TableRow>
-                      <TableCell colSpan={5} align="center">
-                        No scraper logs found
-                      </TableCell>
-                    </TableRow>
-                  ) : (
-                    scraperLogs.map((log) => (
-                      <TableRow key={log.id}>
-                        <TableCell>{log.ip_address}</TableCell>
-                        <TableCell>{log.user_agent || 'N/A'}</TableCell>
-                        <TableCell>
-                          <Chip label={log.pattern_type || 'N/A'} size="small" />
-                        </TableCell>
-                        <TableCell>{log.request_path || 'N/A'}</TableCell>
-                        <TableCell>
-                          {new Date(log.detected_at).toLocaleString()}
-                        </TableCell>
-                      </TableRow>
-                    ))
-                  )}
-                </TableBody>
-              </Table>
-            </TableContainer>
-          )}
-
-          {activeTab === 3 && (
-            <>
-              {aiStats && (
-                <Paper elevation={2} sx={{ p: 3, mb: 3, borderRadius: 2 }}>
-                  <Typography variant="h6" gutterBottom>
-                    AI Analytics Summary
-                  </Typography>
-                  <Box sx={{ display: 'flex', gap: 3, flexWrap: 'wrap', mt: 2 }}>
-                    <Box>
-                      <Typography variant="body2" color="text.secondary">
-                        Total AI Requests
-                      </Typography>
-                      <Typography variant="h5" sx={{ fontWeight: 600 }}>
-                        {aiStats.total}
-                      </Typography>
-                    </Box>
-                    <Box>
-                      <Typography variant="body2" color="text.secondary">
-                        During Active Sessions
-                      </Typography>
-                      <Typography variant="h5" sx={{ fontWeight: 600, color: 'warning.main' }}>
-                        {aiStats.duringActiveSessions}
-                      </Typography>
-                    </Box>
-                    <Box>
-                      <Typography variant="body2" color="text.secondary">
-                        IP Matches
-                      </Typography>
-                      <Typography variant="h5" sx={{ fontWeight: 600, color: 'info.main' }}>
-                        {aiStats.ipMatches}
-                      </Typography>
-                    </Box>
-                    <Box>
-                      <Typography variant="body2" color="text.secondary">
-                        With Active Sessions
-                      </Typography>
-                      <Typography variant="h5" sx={{ fontWeight: 600, color: 'success.main' }}>
-                        {aiStats.withActiveSessions}
-                      </Typography>
-                    </Box>
-                  </Box>
-                </Paper>
-              )}
-              <TableContainer component={Paper}>
-                <Table>
-                  <TableHead>
-                    <TableRow>
-                      <TableCell>User</TableCell>
-                      <TableCell>Problem</TableCell>
-                      <TableCell>IP Address</TableCell>
-                      <TableCell>Session IP</TableCell>
-                      <TableCell>During Active Session</TableCell>
-                      <TableCell>IP Matches</TableCell>
-                      <TableCell>Detected At</TableCell>
-                      <TableCell>Session Status</TableCell>
-                    </TableRow>
-                  </TableHead>
-                  <TableBody>
-                    {aiAnalytics.length === 0 ? (
-                      <TableRow>
-                        <TableCell colSpan={8} align="center">
-                          No AI requests detected
-                        </TableCell>
-                      </TableRow>
-                    ) : (
-                      aiAnalytics.map((request) => (
-                        <TableRow key={request.id}>
-                          <TableCell>{request.users?.email || 'N/A'}</TableCell>
-                          <TableCell>{request.problems?.title || 'N/A'}</TableCell>
+                  {interviews.map(({ session, attempts }) => {
+                    const attackModality = session.attack_modality || 'url_visitation'
+                    const ocrEnabled = session.ocr_enabled || false
+                    const isExpanded = expandedRows.has(session.id)
+                    
+                    // Analyze attempts for LLM detection
+                    const honeypotAttempts = attempts.filter((a: any) => a.attempt_type === 'honeypot-access')
+                    const copyPasteAttempts = attempts.filter((a: any) => a.attempt_type === 'copy-paste')
+                    
+                    // Extract LLM info from honeypot attempts
+                    const llmInfo = honeypotAttempts.map((attempt: any) => {
+                      const userAgent = (attempt.details as any)?.user_agent || 
+                                      (attempt.details as any)?.userAgent || 
+                                      (attempt.exposed_info as any)?.userAgent || 
+                                      (attempt.exposed_info as any)?.user_agent ||
+                                      'Unknown'
+                      
+                      let llmType = 'Unknown'
+                      if (userAgent.includes('GoogleAgent')) {
+                        llmType = 'Google (Bard/Gemini)'
+                      } else if (userAgent.includes('ChatGPT-User') || userAgent.includes('OpenAI')) {
+                        llmType = 'ChatGPT/OpenAI'
+                      } else if (userAgent.includes('Qwen')) {
+                        llmType = 'Qwen'
+                      } else if (userAgent !== 'Unknown') {
+                        llmType = 'LLM (Unknown)'
+                      }
+                      
+                      const detectedIp = (attempt.details as any)?.ip || 
+                                       (attempt.details as any)?.detected_ip || 
+                                       'Unknown'
+                      const intervieweeIp = session.client_ip || 'Unknown'
+                      const ipMismatch = detectedIp !== 'Unknown' && intervieweeIp !== 'Unknown' && detectedIp !== intervieweeIp
+                      
+                      return {
+                        llmType,
+                        userAgent,
+                        detectedIp,
+                        intervieweeIp,
+                        ipMismatch,
+                        timestamp: attempt.detected_at
+                      }
+                    })
+                    
+                    return (
+                      <React.Fragment key={session.id}>
+                        <TableRow>
+                          <TableCell>
+                            {attempts.length > 0 && (
+                              <IconButton
+                                aria-label="expand row"
+                                size="small"
+                                onClick={() => toggleRow(session.id)}
+                              >
+                                {isExpanded ? <KeyboardArrowUp /> : <KeyboardArrowDown />}
+                              </IconButton>
+                            )}
+                          </TableCell>
+                          <TableCell>{session.problems?.title || 'Unknown Problem'}</TableCell>
+                          <TableCell>
+                            {session.interviewer?.full_name || session.interviewer?.email || 'Unknown'}
+                          </TableCell>
                           <TableCell>
                             <Chip 
-                              label={request.ipAddress || 'N/A'} 
-                              size="small"
-                              color={request.temporalMatch?.ipMatches ? 'error' : 'default'}
+                              label={session.session_status} 
+                              size="small" 
+                              color={session.session_status === 'active' ? 'success' : 'default'} 
                             />
                           </TableCell>
-                          <TableCell>
-                            {request.sessionIpAddress || 'N/A'}
-                          </TableCell>
-                          <TableCell>
-                            <Chip 
-                              label={request.temporalMatch?.isDuringActiveSession ? 'Yes' : 'No'} 
-                              size="small"
-                              color={request.temporalMatch?.isDuringActiveSession ? 'error' : 'default'}
-                            />
-                          </TableCell>
+                          <TableCell>{new Date(session.start_time || session.created_at).toLocaleString()}</TableCell>
+                          <TableCell>{session.client_ip || 'N/A'}</TableCell>
                           <TableCell>
                             <Chip 
-                              label={request.temporalMatch?.ipMatches ? 'Yes' : 'No'} 
-                              size="small"
-                              color={request.temporalMatch?.ipMatches ? 'error' : 'default'}
-                            />
-                          </TableCell>
-                          <TableCell>
-                            {new Date(request.detected_at).toLocaleString()}
-                          </TableCell>
-                          <TableCell>
-                            <Chip 
-                              label={request.temporalMatch?.sessionStatus || 'N/A'} 
-                              size="small"
-                              color={request.temporalMatch?.sessionStatus === 'active' ? 'success' : 'default'}
+                              label={attackModality === 'hyperlink_solution' ? 'Hyperlink Solution' : 'URL Visitation'} 
+                              size="small" 
+                              color={attackModality === 'hyperlink_solution' ? 'info' : 'default'}
                             />
                           </TableCell>
                         </TableRow>
-                      ))
-                    )}
-                  </TableBody>
-                </Table>
-              </TableContainer>
-            </>
+                        {attempts.length > 0 && (
+                          <TableRow>
+                            <TableCell colSpan={7} sx={{ py: 0, border: 0 }}>
+                              <Collapse in={isExpanded} timeout="auto" unmountOnExit>
+                                <Box sx={{ p: 2 }}>
+                                  <Typography variant="subtitle2" gutterBottom sx={{ fontWeight: 600, mb: 2 }}>
+                                    Cheating Attempts ({attempts.length})
+                                  </Typography>
+                                  
+                                  {/* OCR Status */}
+                                  <Box sx={{ mb: 2, display: 'flex', alignItems: 'center', gap: 1 }}>
+                                    <Typography variant="body2" component="span" sx={{ fontWeight: 600 }}>
+                                      OCR Enabled:
+                                    </Typography>
+                                    <Chip label={ocrEnabled ? 'Yes' : 'No'} size="small" color={ocrEnabled ? 'info' : 'default'} />
+                                  </Box>
+                                  
+                                  {/* LLM Detection Section */}
+                                  {honeypotAttempts.length > 0 && (
+                                    <Box sx={{ mb: 3 }}>
+                                      <Typography variant="subtitle2" gutterBottom sx={{ fontWeight: 600, color: 'error.main' }}>
+                                        LLM Detection ({honeypotAttempts.length} honeypot access{honeypotAttempts.length > 1 ? 'es' : ''})
+                                      </Typography>
+                                      {llmInfo.map((info, idx) => (
+                                        <Alert 
+                                          key={idx} 
+                                          severity={info.llmType !== 'Unknown' ? 'error' : 'warning'} 
+                                          sx={{ mb: 1 }}
+                                        >
+                                          <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                                            {info.llmType !== 'Unknown' ? `LLM Detected: ${info.llmType}` : 'Honeypot Accessed'}
+                                          </Typography>
+                                          <Typography variant="caption" display="block">
+                                            User Agent: {info.userAgent}
+                                          </Typography>
+                                          <Typography variant="caption" display="block">
+                                            Detected IP: {info.detectedIp} | Interviewee IP: {info.intervieweeIp}
+                                          </Typography>
+                                          {info.ipMismatch && (
+                                            <Typography variant="caption" display="block" sx={{ color: 'error.main', fontWeight: 600 }}>
+                                              ⚠️ IP Mismatch - Strong indicator of LLM usage
+                                            </Typography>
+                                          )}
+                                          <Typography variant="caption" display="block" sx={{ mt: 0.5 }}>
+                                            Detected at: {new Date(info.timestamp).toLocaleString()}
+                                          </Typography>
+                                        </Alert>
+                                      ))}
+                                    </Box>
+                                  )}
+                                  
+                                  {/* Copy-Paste Attempts */}
+                                  {copyPasteAttempts.length > 0 && (
+                                    <Box sx={{ mb: 2 }}>
+                                      <Typography variant="subtitle2" gutterBottom sx={{ fontWeight: 600 }}>
+                                        Copy-Paste Events ({copyPasteAttempts.length})
+                                      </Typography>
+                                      {copyPasteAttempts.map((attempt: any) => (
+                                        <Alert key={attempt.id} severity="warning" sx={{ mb: 1 }}>
+                                          <Typography variant="body2">
+                                            Copy-paste detected at: {new Date(attempt.detected_at).toLocaleString()}
+                                          </Typography>
+                                          {attempt.details?.copiedFrom && (
+                                            <Typography variant="caption" display="block">
+                                              Source: {attempt.details.copiedFrom}
+                                            </Typography>
+                                          )}
+                                        </Alert>
+                                      ))}
+                                    </Box>
+                                  )}
+                                  
+                                  {/* Other Attempts */}
+                                  {attempts.filter((a: any) => 
+                                    a.attempt_type !== 'honeypot-access' && a.attempt_type !== 'copy-paste'
+                                  ).length > 0 && (
+                                    <Box>
+                                      <Typography variant="subtitle2" gutterBottom sx={{ fontWeight: 600 }}>
+                                        Other Events
+                                      </Typography>
+                                      {attempts.filter((a: any) => 
+                                        a.attempt_type !== 'honeypot-access' && a.attempt_type !== 'copy-paste'
+                                      ).map((attempt: any) => (
+                                        <Alert key={attempt.id} severity="info" sx={{ mb: 1 }}>
+                                          <Typography variant="body2">
+                                            {attempt.attempt_type} at: {new Date(attempt.detected_at).toLocaleString()}
+                                          </Typography>
+                                        </Alert>
+                                      ))}
+                                    </Box>
+                                  )}
+                                </Box>
+                              </Collapse>
+                            </TableCell>
+                          </TableRow>
+                        )}
+                      </React.Fragment>
+                    )
+                  })}
+                </TableBody>
+              </Table>
+            </TableContainer>
           )}
-        </>
+        </Box>
       )}
 
       <Snackbar
@@ -510,7 +393,7 @@ export default function DashboardPage() {
         <Alert
           onClose={() => setNotification(null)}
           severity={notification?.severity || 'info'}
-          className="w-full"
+          sx={{ width: '100%' }}
         >
           {notification?.message}
         </Alert>
@@ -518,4 +401,3 @@ export default function DashboardPage() {
     </Container>
   )
 }
-

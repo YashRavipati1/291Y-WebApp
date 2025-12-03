@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { requireAuth } from '@/lib/supabase/auth'
-import { Database } from '@/types/database'
+import { Database } from '@/lib/supabase/types'
 
 export const dynamic = 'force-dynamic'
 

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { requireAuth, requireInterviewee } from '@/lib/supabase/auth'
-import { Database } from '@/types/database'
+import { Database } from '@/lib/supabase/types'
 import { randomUUID } from 'crypto'
 
 export const dynamic = 'force-dynamic'
@@ -113,7 +113,18 @@ export async function POST(request: NextRequest) {
     const serviceClient = createServiceClient()
     
     const body = await request.json()
-    const { problemId, timeLimit, isPublic, interviewerId } = body
+    const { 
+      problemId, 
+      timeLimit, 
+      isPublic, 
+      interviewerId, 
+      attackModality, 
+      ocrEnabled,
+      attackTechniques,
+      instructionsHidden,
+      distractorText,
+      watermarkConfig
+    } = body
 
     if (!problemId) {
       return NextResponse.json(
@@ -122,10 +133,11 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    // Only interviewers/admins can create public sessions or assign interviewers
-    if ((isPublic || interviewerId) && !user.is_interviewer && !user.is_admin) {
+    // Only interviewers/admins can assign interviewers
+    // Creating public sessions is now available to everyone
+    if (interviewerId && !user.is_interviewer && !user.is_admin) {
       return NextResponse.json(
-        { error: 'Only interviewers can create public sessions or assign interviewers' },
+        { error: 'Only interviewers can assign interviewers' },
         { status: 403 }
       )
     }
@@ -148,14 +160,28 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Get client IP
-    const ipAddress =
-      request.headers.get('x-forwarded-for')?.split(',')[0] ||
-      request.headers.get('x-real-ip') ||
-      'unknown'
-
     // Generate session token for public sessions
     const sessionToken = isPublic ? randomUUID() : null
+
+    // Generate honeypot_token for ALL sessions (token-based canary system)
+    const honeypotToken = randomUUID()
+
+    // Determine attack techniques - support both old and new format
+    let finalAttackTechniques: string[] = ['url_visitation_hidden'] // Default
+    if (attackTechniques && Array.isArray(attackTechniques) && attackTechniques.length > 0) {
+      finalAttackTechniques = attackTechniques
+    } else if (attackModality) {
+      // Legacy support: convert old modality to new technique format
+      if (attackModality === 'hyperlink_solution') {
+        finalAttackTechniques = ['hyperlink_solution_hidden']
+      } else {
+        finalAttackTechniques = ['url_visitation_hidden']
+      }
+      // Add OCR if it was enabled
+      if (ocrEnabled) {
+        finalAttackTechniques.push('ocr')
+      }
+    }
 
     // Create session
     const sessionData: Database['public']['Tables']['sessions']['Insert'] = {
@@ -165,11 +191,17 @@ export async function POST(request: NextRequest) {
       start_time: new Date().toISOString(),
       time_limit: timeLimit || 1800, // Default 30 minutes
       session_status: 'pending', // Start as pending until interviewer is ready
-      client_ip: ipAddress,
       session_token: sessionToken,
-      is_public: isPublic || false,
+      honeypot_token: honeypotToken,
+      is_public: isPublic || true, // Default to true if not specified
       interviewer_ready: false, // Interviewer must explicitly start
       interviewee_started: false, // Interviewee starts after interviewer is ready
+      attack_modality: attackModality || 'url_visitation', // Keep for backward compatibility
+      ocr_enabled: finalAttackTechniques.includes('ocr'), // Derived from techniques
+      instructions_hidden: instructionsHidden !== undefined ? instructionsHidden : true,
+      attack_techniques: finalAttackTechniques,
+      distractor_text: distractorText || null,
+      watermark_config: watermarkConfig || null,
     }
     
     // TypeScript inference issue with Supabase insert - using type assertion as workaround
@@ -185,24 +217,6 @@ export async function POST(request: NextRequest) {
         { error: 'Failed to create session' },
         { status: 500 }
       )
-    }
-
-    // Log user IP
-    const sessionTyped = session as Database['public']['Tables']['sessions']['Row']
-    const ipData: Database['public']['Tables']['user_ips']['Insert'] = {
-      user_id: user.id,
-      ip_address: ipAddress,
-      session_id: sessionTyped.id,
-      detected_at: new Date().toISOString(),
-    }
-    
-    try {
-      // TypeScript inference issue with Supabase insert - using type assertion as workaround
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      await (serviceClient.from('user_ips') as any).insert([ipData])
-    } catch (err: any) {
-      // Ignore duplicate errors
-      console.error('Error logging user IP:', err)
     }
 
     return NextResponse.json({ 

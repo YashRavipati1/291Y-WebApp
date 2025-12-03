@@ -1,6 +1,6 @@
 import {NextRequest, NextResponse} from 'next/server';
 import {createServiceClient} from '@/lib/supabase/server';
-import {Database} from '@/types/database';
+import {Database} from '@/lib/supabase/types';
 
 export const dynamic = 'force-dynamic';
 
@@ -26,12 +26,6 @@ export async function POST(request: NextRequest) {
     }
 
     const serviceClient = createServiceClient();
-
-    // Get client IP
-    const ipAddress =
-      request.headers.get('x-forwarded-for')?.split(',')[0] ||
-      request.headers.get('x-real-ip') ||
-      'unknown';
 
     // Get session details
     const {data: sessionData} = await serviceClient
@@ -89,12 +83,18 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // For copy-paste, only log if marked as suspicious (multiple rapid pastes)
+    // For copy-paste, log if:
+    // 1. Marked as suspicious (e.g., copying from problem description)
+    // 2. Has pasteCount (multiple rapid pastes)
+    // 3. Copied from problem_description (always log - important for interviewers)
     // Tab switches are ALWAYS logged during interviews (important for interviewers)
     if (attemptType === 'copy-paste') {
-      // Check if the event is marked as suspicious
-      if (!details?.suspicious && !details?.pasteCount) {
-        // Not marked as suspicious, skip it
+      // Always log if copying from problem description (key indicator)
+      const copiedFromProblem = details?.copiedFrom === 'problem_description';
+
+      // Check if the event should be logged
+      if (!copiedFromProblem && !details?.suspicious && !details?.pasteCount) {
+        // Not marked as suspicious and not from problem description, skip it
         return NextResponse.json({
           success: true,
           skipped: true,
@@ -106,24 +106,8 @@ export async function POST(request: NextRequest) {
     // Tab switches are always logged during interviews (store in DB)
     // But send real-time alerts only for suspicious patterns
 
-    // Check IP monitoring for this session (only for problematic events)
-    let ipSuspicious = false;
-    try {
-      const ipCheckResponse = await fetch(
-        `${request.nextUrl.origin}/api/monitoring/check-ip`,
-        {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({sessionId, clientIp: ipAddress}),
-        },
-      );
-      if (ipCheckResponse.ok) {
-        const ipData = await ipCheckResponse.json();
-        ipSuspicious = ipData.suspicious || false;
-      }
-    } catch (err) {
-      console.error('Error checking IP:', err);
-    }
+    // IP monitoring removed - token-based honeypot system is now used
+    const ipSuspicious = false;
 
     // For AI requests, check if session is active and match temporally
     let aiRequestDuringActiveSession = false;
@@ -133,18 +117,14 @@ export async function POST(request: NextRequest) {
         // Get session details to check if it's active
         const {data: sessionDetails} = await serviceClient
           .from('sessions')
-          .select('start_time, end_time, time_limit, session_status, client_ip')
+          .select('start_time, end_time, time_limit, session_status')
           .eq('id', sessionId)
           .single();
 
         if (sessionDetails) {
           const session = sessionDetails as Pick<
             Database['public']['Tables']['sessions']['Row'],
-            | 'start_time'
-            | 'end_time'
-            | 'time_limit'
-            | 'session_status'
-            | 'client_ip'
+            'start_time' | 'end_time' | 'time_limit' | 'session_status'
           >;
           sessionActive = session.session_status === 'active';
           const now = new Date();
@@ -156,11 +136,9 @@ export async function POST(request: NextRequest) {
               );
 
           // Check if AI request occurred during active session time window
+          // IP matching removed - token-based honeypot system handles attribution
           aiRequestDuringActiveSession =
-            sessionActive &&
-            now >= sessionStart &&
-            now <= sessionEnd &&
-            session.client_ip === ipAddress; // Same IP as session
+            sessionActive && now >= sessionStart && now <= sessionEnd;
         }
       } catch (err) {
         console.error('Error checking session status for AI request:', err);
@@ -179,7 +157,6 @@ export async function POST(request: NextRequest) {
           platform,
           screenResolution,
           timezone,
-          ipSuspicious,
           aiRequestDuringActiveSession:
             attemptType === 'llm-api-request'
               ? aiRequestDuringActiveSession
@@ -187,7 +164,6 @@ export async function POST(request: NextRequest) {
           sessionActive:
             attemptType === 'llm-api-request' ? sessionActive : undefined,
         },
-        client_ip: ipAddress,
         exposed_info: {
           platform,
           screenResolution,

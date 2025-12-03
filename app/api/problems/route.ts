@@ -1,20 +1,56 @@
 import {NextRequest, NextResponse} from 'next/server';
 import {createServiceClient} from '@/lib/supabase/server';
-import {requireInterviewer} from '@/lib/supabase/auth';
-import {Database} from '@/types/database';
-import {z} from 'zod';
 
 // Cache problems list for 60 seconds (problems don't change frequently)
 export const revalidate = 60;
 
-const createProblemSchema = z.object({
-  title: z.string().min(1),
-  description: z.string().min(1),
-  difficulty: z.enum(['easy', 'medium', 'hard']),
-  category: z.string().optional(),
-  default_code: z.string().optional(),
-  hidden_prompt: z.string().optional(),
-});
+function getCorsHeaders(origin: string | null) {
+  // Build list of allowed origins
+  const allowedOrigins: string[] = [];
+
+  // Add environment variable origin if set
+  if (process.env.NEXT_PUBLIC_MAIN_APP_URL) {
+    allowedOrigins.push(process.env.NEXT_PUBLIC_MAIN_APP_URL);
+  }
+
+  // Add known production URLs
+  allowedOrigins.push('https://interview-platform-ecru-gamma.vercel.app');
+
+  // Add localhost origins for development
+  allowedOrigins.push('http://localhost:3000');
+
+  // Check if origin matches any allowed origin or is a Vercel domain
+  let allowOrigin: string | null = null;
+
+  if (origin) {
+    // Exact match
+    if (allowedOrigins.includes(origin)) {
+      allowOrigin = origin;
+    }
+    // Vercel domain pattern (allow any vercel.app subdomain)
+    else if (origin.match(/^https?:\/\/[\w-]+\.vercel\.app$/)) {
+      allowOrigin = origin;
+    }
+    // Allow requests from the same origin (same-origin requests)
+    else if (
+      origin.includes('localhost') &&
+      allowedOrigins.some(o => o.includes('localhost'))
+    ) {
+      allowOrigin = origin;
+    }
+  }
+
+  // Default to first allowed origin if no match
+  if (!allowOrigin && allowedOrigins.length > 0) {
+    allowOrigin = allowedOrigins[0];
+  }
+
+  return {
+    'Access-Control-Allow-Origin': allowOrigin || '*',
+    'Access-Control-Allow-Methods': 'GET, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+  };
+}
 
 // GET /api/problems - Get all problems (public)
 export async function GET(request: NextRequest) {
@@ -47,7 +83,7 @@ export async function GET(request: NextRequest) {
         error.code === 'PGRST205' ||
         error.message?.includes('Could not find the table')
       ) {
-        return NextResponse.json(
+        const response = NextResponse.json(
           {
             error:
               'Database tables not found. Please run the database schema setup.',
@@ -57,9 +93,14 @@ export async function GET(request: NextRequest) {
           },
           {status: 503},
         );
+        const origin = request.headers.get('origin');
+        Object.entries(getCorsHeaders(origin)).forEach(([key, value]) => {
+          response.headers.set(key, value);
+        });
+        return response;
       }
 
-      return NextResponse.json(
+      const response = NextResponse.json(
         {
           error: 'Failed to fetch problems',
           details: error.message,
@@ -67,71 +108,43 @@ export async function GET(request: NextRequest) {
         },
         {status: 500},
       );
+      const origin = request.headers.get('origin');
+      Object.entries(getCorsHeaders(origin)).forEach(([key, value]) => {
+        response.headers.set(key, value);
+      });
+      return response;
     }
 
-    return NextResponse.json({problems: problems || []});
+    const response = NextResponse.json({problems: problems || []});
+    const origin = request.headers.get('origin');
+    Object.entries(getCorsHeaders(origin)).forEach(([key, value]) => {
+      response.headers.set(key, value);
+    });
+    return response;
   } catch (error: unknown) {
     console.error('Error in GET /api/problems:', error);
     const errorMessage =
       error instanceof Error ? error.message : 'Unknown error';
-    return NextResponse.json(
+    const response = NextResponse.json(
       {
         error: 'Internal server error',
         details: errorMessage,
       },
       {status: 500},
     );
+    const origin = request.headers.get('origin');
+    Object.entries(getCorsHeaders(origin)).forEach(([key, value]) => {
+      response.headers.set(key, value);
+    });
+    return response;
   }
 }
 
-// POST /api/problems - Create a new problem (interviewers only)
-export async function POST(request: NextRequest) {
-  try {
-    await requireInterviewer();
-    const serviceClient = createServiceClient();
-    const body = await request.json();
-
-    const validatedData = createProblemSchema.parse(body);
-
-    const problemData: Database['public']['Tables']['problems']['Insert'] = {
-      title: validatedData.title,
-      description: validatedData.description,
-      difficulty: validatedData.difficulty,
-      category: validatedData.category || null,
-      default_code: validatedData.default_code || null,
-      hidden_prompt: validatedData.hidden_prompt || null,
-      updated_at: new Date().toISOString(),
-    };
-
-    // TypeScript inference issue with Supabase insert - using type assertion as workaround
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const {data: problem, error} = await (serviceClient.from('problems') as any)
-      .insert([problemData])
-      .select()
-      .single();
-
-    if (error) {
-      console.error('Error creating problem:', error);
-      return NextResponse.json(
-        {error: 'Failed to create problem'},
-        {status: 500},
-      );
-    }
-
-    return NextResponse.json({problem}, {status: 201});
-  } catch (error: unknown) {
-    console.error('Error in POST /api/problems:', error);
-    if (error instanceof z.ZodError) {
-      return NextResponse.json(
-        {error: 'Invalid request data', details: error.errors},
-        {status: 400},
-      );
-    }
-    const errorMessage =
-      error instanceof Error ? error.message : 'Unknown error';
-    if (errorMessage === 'Forbidden: Interviewer access required') {
-      return NextResponse.json({error: errorMessage}, {status: 403});
-    }
-    return NextResponse.json({error: 'Internal server error'}, {status: 500});
-  }
+// Handle OPTIONS preflight requests
+export async function OPTIONS(request: NextRequest) {
+  const origin = request.headers.get('origin');
+  return new NextResponse(null, {
+    status: 200,
+    headers: getCorsHeaders(origin),
+  });
 }

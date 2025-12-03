@@ -1,31 +1,64 @@
-import {NextRequest, NextResponse} from 'next/server';
-import {createServiceClient} from '@/lib/supabase/server';
-import {requireInterviewer} from '@/lib/supabase/auth';
-import {Database} from '@/types/database';
-import {z} from 'zod';
+import { NextRequest, NextResponse } from 'next/server';
+import { createServiceClient } from '@/lib/supabase/server';
 
-// Cache individual problems for 300 seconds (5 minutes)
+// Cache individual problems for 5 minutes
 export const revalidate = 300;
 
-const updateProblemSchema = z.object({
-  title: z.string().min(1).optional(),
-  description: z.string().min(1).optional(),
-  difficulty: z.enum(['easy', 'medium', 'hard']).optional(),
-  category: z.string().optional(),
-  default_code: z.string().optional(),
-  hidden_prompt: z.string().optional(),
-});
+function getCorsHeaders(origin: string | null) {
+  // Build list of allowed origins
+  const allowedOrigins: string[] = [];
+  
+  // Add environment variable origin if set
+  if (process.env.NEXT_PUBLIC_MAIN_APP_URL) {
+    allowedOrigins.push(process.env.NEXT_PUBLIC_MAIN_APP_URL);
+  }
+  
+  // Add known production URLs
+  allowedOrigins.push('https://interview-platform-ecru-gamma.vercel.app');
+  
+  // Add localhost origins for development
+  allowedOrigins.push('http://localhost:3000');
+  
+  // Check if origin matches any allowed origin or is a Vercel domain
+  let allowOrigin: string | null = null;
+  
+  if (origin) {
+    // Exact match
+    if (allowedOrigins.includes(origin)) {
+      allowOrigin = origin;
+    }
+    // Vercel domain pattern (allow any vercel.app subdomain)
+    else if (origin.match(/^https?:\/\/[\w-]+\.vercel\.app$/)) {
+      allowOrigin = origin;
+    }
+    // Allow requests from the same origin (same-origin requests)
+    else if (origin.includes('localhost') && allowedOrigins.some(o => o.includes('localhost'))) {
+      allowOrigin = origin;
+    }
+  }
+  
+  // Default to first allowed origin if no match
+  if (!allowOrigin && allowedOrigins.length > 0) {
+    allowOrigin = allowedOrigins[0];
+  }
+  
+  return {
+    'Access-Control-Allow-Origin': allowOrigin || '*',
+    'Access-Control-Allow-Methods': 'GET, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+  };
+}
 
 // GET /api/problems/[id] - Get a single problem (public)
 export async function GET(
   request: NextRequest,
-  {params}: {params: Promise<{id: string}>},
+  { params }: { params: Promise<{ id: string }> },
 ) {
   try {
-    const {id} = await params;
+    const { id } = await params;
     // Use service client for public endpoint to bypass RLS
     const supabase = createServiceClient();
-    const {data: problem, error} = await supabase
+    const { data: problem, error } = await supabase
       .from('problems')
       .select('*')
       .eq('id', id)
@@ -38,7 +71,7 @@ export async function GET(
         error.code === 'PGRST205' ||
         error.message?.includes('Could not find the table')
       ) {
-        return NextResponse.json(
+        const errorResponse = NextResponse.json(
           {
             error:
               'Database tables not found. Please run the database schema setup.',
@@ -46,131 +79,70 @@ export async function GET(
               'The problems table does not exist. Please execute the SQL schema in your Supabase dashboard.',
             hint: 'See supabase/schema.sql for the schema definition.',
           },
-          {status: 503},
+          { status: 503 },
         );
+        const origin = request.headers.get('origin');
+        Object.entries(getCorsHeaders(origin)).forEach(([key, value]) => {
+          errorResponse.headers.set(key, value);
+        });
+        return errorResponse;
       }
 
       if (error.code === 'PGRST116') {
-        return NextResponse.json({error: 'Problem not found'}, {status: 404});
+        const notFoundResponse = NextResponse.json({ error: 'Problem not found' }, { status: 404 });
+        const origin = request.headers.get('origin');
+        Object.entries(getCorsHeaders(origin)).forEach(([key, value]) => {
+          notFoundResponse.headers.set(key, value);
+        });
+        return notFoundResponse;
       }
 
-      return NextResponse.json(
+      const errorResponse = NextResponse.json(
         {
           error: 'Failed to fetch problem',
           details: error.message,
           code: error.code,
         },
-        {status: 500},
+        { status: 500 },
       );
+      const origin = request.headers.get('origin');
+      Object.entries(getCorsHeaders(origin)).forEach(([key, value]) => {
+        errorResponse.headers.set(key, value);
+      });
+      return errorResponse;
     }
 
-    return NextResponse.json({problem});
+    const response = NextResponse.json({ problem });
+    const origin = request.headers.get('origin');
+    Object.entries(getCorsHeaders(origin)).forEach(([key, value]) => {
+      response.headers.set(key, value);
+    });
+    return response;
   } catch (error: unknown) {
     console.error('Error in GET /api/problems/[id]:', error);
     const errorMessage =
       error instanceof Error ? error.message : 'Unknown error';
-    return NextResponse.json(
+    const response = NextResponse.json(
       {
         error: 'Internal server error',
         details: errorMessage,
       },
-      {status: 500},
+      { status: 500 },
     );
+    const origin = request.headers.get('origin');
+    Object.entries(getCorsHeaders(origin)).forEach(([key, value]) => {
+      response.headers.set(key, value);
+    });
+    return response;
   }
 }
 
-// PUT /api/problems/[id] - Update a problem (interviewers only)
-export async function PUT(
-  request: NextRequest,
-  {params}: {params: Promise<{id: string}>},
-) {
-  try {
-    const {id} = await params;
-    await requireInterviewer();
-    const serviceClient = createServiceClient();
-    const body = await request.json();
-
-    const validatedData = updateProblemSchema.parse(body);
-
-    const updateData: Database['public']['Tables']['problems']['Update'] = {
-      updated_at: new Date().toISOString(),
-    };
-
-    if (validatedData.title !== undefined)
-      updateData.title = validatedData.title;
-    if (validatedData.description !== undefined)
-      updateData.description = validatedData.description;
-    if (validatedData.difficulty !== undefined)
-      updateData.difficulty = validatedData.difficulty;
-    if (validatedData.category !== undefined)
-      updateData.category = validatedData.category;
-    if (validatedData.default_code !== undefined)
-      updateData.default_code = validatedData.default_code;
-    if (validatedData.hidden_prompt !== undefined)
-      updateData.hidden_prompt = validatedData.hidden_prompt;
-
-    // TypeScript inference issue with Supabase update - using type assertion as workaround
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const {data: problem, error} = await (serviceClient.from('problems') as any)
-      .update(updateData)
-      .eq('id', id)
-      .select()
-      .single();
-
-    if (error) {
-      console.error('Error updating problem:', error);
-      return NextResponse.json(
-        {error: 'Failed to update problem'},
-        {status: 500},
-      );
-    }
-
-    return NextResponse.json({problem});
-  } catch (error: unknown) {
-    console.error('Error in PUT /api/problems/[id]:', error);
-    if (error instanceof z.ZodError) {
-      return NextResponse.json(
-        {error: 'Invalid request data', details: error.errors},
-        {status: 400},
-      );
-    }
-    const errorMessage =
-      error instanceof Error ? error.message : 'Unknown error';
-    if (errorMessage === 'Forbidden: Interviewer access required') {
-      return NextResponse.json({error: errorMessage}, {status: 403});
-    }
-    return NextResponse.json({error: 'Internal server error'}, {status: 500});
-  }
+// Handle OPTIONS preflight requests
+export async function OPTIONS(request: NextRequest) {
+  const origin = request.headers.get('origin');
+  return new NextResponse(null, {
+    status: 200,
+    headers: getCorsHeaders(origin),
+  });
 }
 
-// DELETE /api/problems/[id] - Delete a problem (interviewers only)
-export async function DELETE(
-  request: NextRequest,
-  {params}: {params: Promise<{id: string}>},
-) {
-  try {
-    const {id} = await params;
-    const user = await requireInterviewer();
-    const serviceClient = createServiceClient();
-
-    const {error} = await serviceClient.from('problems').delete().eq('id', id);
-
-    if (error) {
-      console.error('Error deleting problem:', error);
-      return NextResponse.json(
-        {error: 'Failed to delete problem'},
-        {status: 500},
-      );
-    }
-
-    return NextResponse.json({message: 'Problem deleted successfully'});
-  } catch (error: unknown) {
-    console.error('Error in DELETE /api/problems/[id]:', error);
-    const errorMessage =
-      error instanceof Error ? error.message : 'Unknown error';
-    if (errorMessage === 'Forbidden: Interviewer access required') {
-      return NextResponse.json({error: errorMessage}, {status: 403});
-    }
-    return NextResponse.json({error: 'Internal server error'}, {status: 500});
-  }
-}

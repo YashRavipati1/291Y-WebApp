@@ -1,15 +1,15 @@
-import { createServerClient } from '@supabase/ssr'
+import { createServerClient as createSSRServerClient } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
-import { Database } from '@/types/database'
+import { Database } from './types'
 
-export async function createClient(request: NextRequest) {
+export async function createMiddlewareClient(request: NextRequest) {
   const response = NextResponse.next({
     request: {
       headers: request.headers,
     },
   })
 
-  const supabase = createServerClient<Database>(
+  const supabase = createSSRServerClient<Database>(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
     {
@@ -34,4 +34,3 @@ export async function createClient(request: NextRequest) {
 
   return { supabase, response }
 }
-

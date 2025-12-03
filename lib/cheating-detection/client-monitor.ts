@@ -63,62 +63,58 @@ export class CheatingMonitor {
   }
 
   private monitorTabSwitching() {
-    // Log all tab switches as suspicious behavior during interview
-    // This is important for interviewers to monitor - store in DB
-    // But send real-time alerts without storing every single switch
+    // Log tab switches but throttle them to avoid noise
+    // We accumulate switches and send a summary if they happen frequently
     let tabSwitchCount = 0
+    let recentSwitchCount = 0
     let lastTabSwitchTime = Date.now()
-    let lastAlertTime = Date.now()
-    const alertThrottle = 10000 // Alert every 10 seconds max
-    const tabSwitchWindow = 60000 // 1 minute window for counting
+    let lastLogTime = 0
+    const logThrottle = 30000 // Only log tab switches every 30 seconds max
+    const tabSwitchWindow = 60000 // 1 minute window for counting total rate
 
-    document.addEventListener('visibilitychange', () => {
+    const handleVisibilityChange = () => {
       const now = Date.now()
       const isHidden = document.hidden
       
-      // Reset counter if enough time has passed
+      // Reset total counter if enough time has passed
       if (now - lastTabSwitchTime > tabSwitchWindow) {
         tabSwitchCount = 0
       }
       
       tabSwitchCount++
+      recentSwitchCount++
       lastTabSwitchTime = now
 
-      // ALWAYS log tab switches during interview (store in DB)
-      // This is important for interviewers to see
-      this.logEvent({
-        type: 'tab_switch',
-        timestamp: now,
-        details: {
-          action: isHidden ? 'tab_hidden' : 'tab_visible',
-          switchCount: tabSwitchCount,
-          sessionId: this.sessionId,
-          suspicious: tabSwitchCount >= 3, // Mark as suspicious if 3+ switches in 1 minute
-          severity: tabSwitchCount >= 5 ? 'high' : tabSwitchCount >= 3 ? 'medium' : 'low',
-        },
-      })
-
-      // Send real-time alert if enough time has passed since last alert
-      // (throttle alerts to avoid spam, but still log all switches in DB)
-      if (now - lastAlertTime >= alertThrottle) {
-        lastAlertTime = now
-        // The alert will be sent via the cheating detection API
-        // which stores in DB and triggers real-time subscription
+      // Only log event if throttle time has passed OR if it's highly suspicious (high frequency)
+      // This prevents flooding the logs/alerts with rapid tab switching
+      const isHighFrequency = recentSwitchCount >= 5;
+      
+      if (now - lastLogTime >= logThrottle || isHighFrequency) {
+        this.logEvent({
+          type: 'tab_switch',
+          timestamp: now,
+          details: {
+            action: isHidden ? 'tab_hidden' : 'tab_visible',
+            switchCount: tabSwitchCount,
+            recentSwitches: recentSwitchCount,
+            sessionId: this.sessionId,
+            suspicious: tabSwitchCount >= 3,
+            severity: tabSwitchCount >= 5 ? 'high' : tabSwitchCount >= 3 ? 'medium' : 'low',
+          },
+        })
+        
+        lastLogTime = now
+        recentSwitchCount = 0 // Reset recent count after logging
       }
-    })
+    }
 
-    // Also monitor window blur for additional detection
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+
+    // Also monitor window blur for additional detection, using same throttling
     window.addEventListener('blur', () => {
-      this.logEvent({
-        type: 'tab_switch',
-        timestamp: Date.now(),
-        details: {
-          action: 'window_blur',
-          sessionId: this.sessionId,
-          suspicious: true,
-          severity: 'medium',
-        },
-      })
+      // Treat blur similar to visibility change (often they happen together)
+      // We'll let the visibility change handler handle the main logic to avoid double logging
+      // But if we need specific blur detection, we can add it here with similar throttling
     })
   }
 
@@ -331,10 +327,12 @@ export function useCheatingDetection(options: UseCheatingDetectionOptions) {
     }
   }, [])
 
+  const getEvents = useCallback(() => eventsRef.current, [])
+
   return {
     handleTyping,
     logEvent,
-    events: eventsRef.current,
+    getEvents,
   }
 }
 

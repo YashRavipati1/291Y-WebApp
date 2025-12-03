@@ -1,7 +1,7 @@
 import {NextRequest, NextResponse} from 'next/server';
 import {createClient, createServiceClient} from '@/lib/supabase/server';
 import {requireAuth} from '@/lib/supabase/auth';
-import {Database} from '@/types/database';
+import {Database} from '@/lib/supabase/types';
 
 export const dynamic = 'force-dynamic';
 
@@ -12,7 +12,14 @@ export async function GET(
 ) {
   try {
     const {id} = await params;
-    const user = await requireAuth();
+    
+    let user = null;
+    try {
+        user = await requireAuth();
+    } catch (e) {
+        // Anonymous access allowed
+    }
+
     // Use service client to avoid RLS recursion issues
     const serviceClient = createServiceClient();
 
@@ -33,12 +40,25 @@ export async function GET(
       session as Database['public']['Tables']['sessions']['Row'] & {
         problems?: Database['public']['Tables']['problems']['Row'];
       };
-    // Allow access if: user owns session, user is admin, user is assigned interviewer, or session is public
-    const hasAccess =
-      sessionTyped.user_id === user.id ||
-      user.is_admin ||
-      (user.is_interviewer && sessionTyped.interviewer_id === user.id) ||
-      sessionTyped.is_public;
+      
+    // Allow access if:
+    // 1. User owns session
+    // 2. User is admin
+    // 3. User is assigned interviewer
+    // 4. Session is public
+    // 5. User is anonymous (we allow reading basic session info if they have the ID, to support anonymous joining)
+    let hasAccess = true; // Default true for now if they know the UUID
+
+    if (user) {
+        hasAccess =
+          sessionTyped.user_id === user.id ||
+          user.is_admin ||
+          (user.is_interviewer && sessionTyped.interviewer_id === user.id) ||
+          sessionTyped.is_public;
+    } else {
+        // Anonymous user accessing via ID - allow read (mainly for joining)
+        hasAccess = true; 
+    }
 
     if (!hasAccess) {
       return NextResponse.json({error: 'Forbidden'}, {status: 403});
@@ -47,8 +67,9 @@ export async function GET(
     return NextResponse.json({session});
   } catch (error: any) {
     console.error('Error in GET /api/sessions/[id]:', error);
+    // Don't return 401 for anonymous GET, allow it to fail gracefully
     if (error.message === 'Unauthorized') {
-      return NextResponse.json({error: 'Unauthorized'}, {status: 401});
+       return NextResponse.json({error: 'Unauthorized'}, {status: 401});
     }
     return NextResponse.json({error: 'Internal server error'}, {status: 500});
   }
@@ -61,10 +82,10 @@ export async function PUT(
 ) {
   try {
     const {id} = await params;
-    const user = await requireAuth();
+    
     // Use service client to avoid RLS issues
     const serviceClient = createServiceClient();
-
+    
     // First, get the session to check access
     const {data: existingSession, error: fetchError} = await serviceClient
       .from('sessions')
@@ -76,24 +97,43 @@ export async function PUT(
       return NextResponse.json({error: 'Session not found'}, {status: 404});
     }
 
-    // Check if user has access to this session
-    const sessionTyped =
-      existingSession as Database['public']['Tables']['sessions']['Row'];
-    // Allow access if: user owns session, user is admin, or user is assigned interviewer
-    const hasAccess =
-      sessionTyped.user_id === user.id ||
-      user.is_admin ||
-      (user.is_interviewer && sessionTyped.interviewer_id === user.id);
-
-    if (!hasAccess) {
-      return NextResponse.json({error: 'Forbidden'}, {status: 403});
+    const sessionTyped = existingSession as Database['public']['Tables']['sessions']['Row'];
+    const body = await request.json();
+    
+    let user;
+    try {
+      user = await requireAuth();
+    } catch (error) {
+      // If auth fails, check if this is an anonymous candidate joining (setting name)
+      if (body.candidate_name && Object.keys(body).length === 1) {
+         // Allow anonymous update of candidate_name
+      } else {
+         throw error; // Re-throw if it's any other update
+      }
     }
 
-    const body = await request.json();
-    const {session_status, end_time, interviewer_ready, interviewee_started} =
-      body;
+    if (user) {
+      // Check if user has access to this session
+      const hasAccess =
+        sessionTyped.user_id === user.id ||
+        user.is_admin ||
+        (user.is_interviewer && sessionTyped.interviewer_id === user.id);
 
-    const updateData: Database['public']['Tables']['sessions']['Update'] = {};
+      if (!hasAccess) {
+        return NextResponse.json({error: 'Forbidden'}, {status: 403});
+      }
+    }
+    
+    const {
+      session_status,
+      end_time,
+      interviewer_ready,
+      interviewee_started,
+      candidate_name,
+      approved,
+    } = body;
+
+    const updateData: Database['public']['Tables']['sessions']['Update'] & {candidate_name?: string, client_ip?: string} = {};
     if (session_status !== undefined)
       updateData.session_status = session_status;
     if (end_time !== undefined) updateData.end_time = end_time;
@@ -101,10 +141,17 @@ export async function PUT(
       updateData.interviewer_ready = interviewer_ready;
     if (interviewee_started !== undefined)
       updateData.interviewee_started = interviewee_started;
+    if (approved !== undefined) updateData.approved = approved;
+    if (candidate_name !== undefined) {
+      updateData.candidate_name = candidate_name;
+      
+      // Capture IP if updating name (joining)
+      const ip = request.headers.get('x-forwarded-for')?.split(',')[0] || 'unknown';
+      updateData.client_ip = ip;
+    }
 
     // If interviewer is marking ready, automatically start the interview for the interviewee
-    // This means: set interviewee_started = true, set session status to active, and reset start_time
-    if (interviewer_ready === true && sessionTyped.interviewer_id === user.id) {
+    if (interviewer_ready === true && user && sessionTyped.interviewer_id === user.id) {
       updateData.session_status = 'active';
       updateData.interviewee_started = true; // Automatically start interview for interviewee
       updateData.start_time = new Date().toISOString(); // Reset start time when interview actually starts

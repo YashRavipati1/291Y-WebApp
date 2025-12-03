@@ -1,8 +1,9 @@
 import type { Metadata } from 'next'
 import { Inter } from 'next/font/google'
-import { ThemeProvider } from '@/components/theme-provider'
+import EmotionRegistry from '@/lib/emotion-registry'
+import { ThemeProvider } from '@/components/interview/theme-provider'
 import { AuthProvider } from '@/lib/supabase/auth-context'
-import { Navbar } from '@/components/navbar'
+import { ConditionalNavbar } from '@/components/interview/conditional-navbar'
 import './globals.css'
 
 const inter = Inter({ 
@@ -17,7 +18,7 @@ export const metadata: Metadata = {
     default: '291Y Interview Platform - Coding Problems & Interview Practice',
     template: '%s | 291Y Interview Platform',
   },
-  description: 'Modern LeetCode-style platform with coding problems, interview practice, and cheating detection. Browse our problem repository with Python solutions and test cases.',
+  description: 'Modern LeetCode-style platform with coding problems, interview practice, and cheating detection.',
   keywords: [
     'coding problems',
     'leetcode',
@@ -79,12 +80,14 @@ export default function RootLayout({
   return (
     <html lang="en" suppressHydrationWarning>
       <body className={inter.className} suppressHydrationWarning>
-        <ThemeProvider>
-          <AuthProvider>
-            <Navbar />
-            {children}
-          </AuthProvider>
-        </ThemeProvider>
+        <EmotionRegistry>
+          <ThemeProvider>
+            <AuthProvider>
+              <ConditionalNavbar />
+              {children}
+            </AuthProvider>
+          </ThemeProvider>
+        </EmotionRegistry>
       </body>
     </html>
   )

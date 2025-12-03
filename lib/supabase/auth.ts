@@ -1,7 +1,7 @@
-import {createClient, createServiceClient} from './server';
-import {Database} from '@/types/database';
+import {createServerClient, createServiceClient} from './server';
+import {Database} from './types';
 
-export interface User {
+export interface AuthUser {
   id: string;
   email: string;
   is_interviewer: boolean;
@@ -9,9 +9,9 @@ export interface User {
   full_name?: string;
 }
 
-export async function requireAuth(): Promise<User> {
+export async function requireAuth(): Promise<AuthUser> {
   try {
-    const supabase = await createClient();
+    const supabase = await createServerClient();
 
     const {
       data: {user: authUser},
@@ -205,12 +205,12 @@ export async function requireAuth(): Promise<User> {
   }
 }
 
-export async function requireInterviewee(): Promise<User> {
+export async function requireInterviewee(): Promise<AuthUser> {
   const user = await requireAuth();
   return user;
 }
 
-export async function requireInterviewer(): Promise<User> {
+export async function requireInterviewer(): Promise<AuthUser> {
   const user = await requireAuth();
 
   if (!user.is_interviewer && !user.is_admin) {
@@ -220,7 +220,7 @@ export async function requireInterviewer(): Promise<User> {
   return user;
 }
 
-export async function requireAdmin(): Promise<User> {
+export async function requireAdmin(): Promise<AuthUser> {
   const user = await requireAuth();
 
   if (!user.is_admin) {
